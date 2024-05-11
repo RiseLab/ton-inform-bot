@@ -1,0 +1,9 @@
+### geckoterminal search pools by token
+# @no-log
+GET https://api.geckoterminal.com/api/v2/search/pools?network=ton&query=gram&include=base_token,quote_token,dex&page=1
+Accept: application/json
+
+### geckoterminal get pool trades data
+# @no-log
+GET https://api.geckoterminal.com/api/v2/networks/ton/pools/EQASBZLwa2vfdsgoDF2w96pdccBJJRxDNXXPUL7NMm0WdnMx/ohlcv/minute?aggregate=15
+Accept: application/json
