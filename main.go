@@ -3,9 +3,11 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"github.com/joho/godotenv"
 	"github.com/wcharczuk/go-chart/v2"
+	"go.massbots.xyz/pkg/monitor"
 	tele "gopkg.in/telebot.v3"
 	"io"
 	"log"
@@ -113,7 +115,13 @@ func (r ohlcvResponse) converted() (res [2][]float64) {
 	return
 }
 
-const apiUrl = "https://api.geckoterminal.com/api/v2"
+var dexApiHeaders map[string]string
+var dexApiUrl string
+
+const cgProApiUrl = "https://pro-api.coingecko.com/api/v3"
+const gtDexApiUrl = "https://api.geckoterminal.com/api/v2"
+const keySuffix = "/key"
+const onchainSuffix = "/onchain"
 const searchPoolsSuffix = "/search/pools?network=ton&query=%s&include=base_token,quote_token,dex&page=1"
 const getPoolSuffix = "/networks/ton/pools/%s?include=base_token"
 const ohlcvSuffix = "/networks/ton/pools/%s/ohlcv/minute?aggregate=15"
@@ -134,12 +142,12 @@ liquidity: 💰 $%s
 volume 24h: $%s
 token price: 📈 $%.8f`,
 	"pool_full_info": `
-<b>%s</b> | %s | %s
+<b><a href="https://www.geckoterminal.com/ton/pools/%s">%s</a></b> | %s | %s
 
 – Liquidity: 💰 $%s
 – Volume 24h: $%s
 
-– Token: %s (%s)
+– Token: <a href="https://tonviewer.com/%s?section=jetton">%s</a> (%s)
 – Market cap (FDV): $%s
 – Price: 📈 $%.8f
 – Change 24h: %s%% %s`,
@@ -148,21 +156,57 @@ token price: 📈 $%.8f`,
 	"price_fall_icon": "⬇️",
 }
 
+func init() {
+	if os.Getenv("APP_ENV") != "production" {
+		err := godotenv.Load()
+		if err != nil {
+			log.Fatal("Error loading .env file")
+		}
+	}
+
+	if _, ok := os.LookupEnv("CLICKHOUSE_URL"); !ok {
+		log.Fatal("Clickhouse url not provided")
+	}
+
+	if _, ok := os.LookupEnv("TELEGRAM_TOKEN"); !ok {
+		log.Fatal("Telegram token not provided")
+	}
+
+	dexApiUrl = gtDexApiUrl
+	if apiKeysString, ok := os.LookupEnv("CG_API_KEYS"); ok {
+		apiKeys := strings.Split(apiKeysString, ",")
+		for _, apiKey := range apiKeys {
+			headers := map[string]string{"x-cg-pro-api-key": apiKey}
+			if _, err := doRequest(http.MethodGet, cgProApiUrl+keySuffix, headers); err == nil {
+				dexApiHeaders = headers
+				dexApiUrl = cgProApiUrl + onchainSuffix
+				break
+			}
+			time.Sleep(1000 * time.Millisecond)
+		}
+	}
+}
+
 func main() {
-	err := godotenv.Load()
+	mon, err := monitor.New(monitor.Config{
+		URL: os.Getenv("CLICKHOUSE_URL"),
+	})
 	if err != nil {
-		log.Fatal("Error loading .env file")
+		log.Fatal(err)
 	}
 
 	pref := tele.Settings{
-		Token:  os.Getenv("TELEGRAM_TOKEN"),
-		Poller: &tele.LongPoller{Timeout: 10 * time.Second},
+		Token:   os.Getenv("TELEGRAM_TOKEN"),
+		Poller:  &tele.LongPoller{Timeout: 10 * time.Second},
+		OnError: mon.OnError(),
 	}
 
 	b, err := tele.NewBot(pref)
 	if err != nil {
 		log.Fatal(err)
 	}
+
+	b.Use(mon.Middleware())
 
 	b.Handle("/start", func(c tele.Context) error {
 		return c.Send(msg["start"])
@@ -228,11 +272,13 @@ func main() {
 		}
 		caption := fmt.Sprintf(
 			msg["pool_full_info"]+msg["checked_at"],
+			poolInfo.Data.Attributes.Address,
 			poolInfo.Data.Attributes.Name,
 			poolInfo.Data.Relationships.Dex.Data.Id,
 			poolCreated.Format("2006-01-02 MST"),
 			floatStringSeparate(poolInfo.Data.Attributes.ReserveInUsd, " ", true),
 			floatStringSeparate(poolInfo.Data.Attributes.VolumeUsd.H24, " ", true),
+			poolInfo.baseTokenAttr().Address,
 			poolInfo.baseTokenAttr().Symbol,
 			poolInfo.baseTokenAttr().Name,
 			floatStringSeparate(poolInfo.Data.Attributes.FdvUsd, " ", true),
@@ -292,8 +338,8 @@ func getPoolsMessage(pools []Pool) (string, *tele.SendOptions, *tele.ReplyMarkup
 }
 
 func getPools(token string) ([]Pool, error) {
-	requestUrl := apiUrl + fmt.Sprintf(searchPoolsSuffix, token)
-	responseBody, err := doRequest(http.MethodGet, requestUrl)
+	requestUrl := dexApiUrl + fmt.Sprintf(searchPoolsSuffix, token)
+	responseBody, err := doRequest(http.MethodGet, requestUrl, dexApiHeaders)
 	if err != nil {
 		return nil, err
 	}
@@ -308,8 +354,8 @@ func getPools(token string) ([]Pool, error) {
 }
 
 func getPoolInfo(address string) (res GetPoolResponse, err error) {
-	requestUrl := apiUrl + fmt.Sprintf(getPoolSuffix, address)
-	responseBody, err := doRequest(http.MethodGet, requestUrl)
+	requestUrl := dexApiUrl + fmt.Sprintf(getPoolSuffix, address)
+	responseBody, err := doRequest(http.MethodGet, requestUrl, dexApiHeaders)
 	if err != nil {
 		return
 	}
@@ -325,8 +371,8 @@ func getPoolInfo(address string) (res GetPoolResponse, err error) {
 func getTrades(address string) ([2][]float64, error) {
 	res := [2][]float64{}
 
-	requestUrl := apiUrl + fmt.Sprintf(ohlcvSuffix, address)
-	responseBody, err := doRequest(http.MethodGet, requestUrl)
+	requestUrl := dexApiUrl + fmt.Sprintf(ohlcvSuffix, address)
+	responseBody, err := doRequest(http.MethodGet, requestUrl, dexApiHeaders)
 	if err != nil {
 		return res, err
 	}
@@ -392,15 +438,22 @@ func renderTradesChart(data [2][]float64, dir string, title string) (string, err
 	return f.Name(), nil
 }
 
-func doRequest(method string, url string) ([]byte, error) {
+func doRequest(method string, url string, headers map[string]string) ([]byte, error) {
 	req, err := http.NewRequest(method, url, nil)
 	if err != nil {
 		return nil, err
 	}
 
+	for k, v := range headers {
+		req.Header.Set(k, v)
+	}
+
 	res, err := http.DefaultClient.Do(req)
 	if err != nil {
 		return nil, err
+	}
+	if res.StatusCode >= 400 {
+		return nil, errors.New(res.Status)
 	}
 
 	resBody, err := io.ReadAll(res.Body)

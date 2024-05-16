@@ -5,7 +5,6 @@ import (
 	"github.com/jarcoal/httpmock"
 	"os"
 	"testing"
-	"time"
 )
 
 func TestGetPools(t *testing.T) {
@@ -73,7 +72,5 @@ func TestRenderTradesChart(t *testing.T) {
 }
 
 func TestKei(t *testing.T) {
-	test := time.Now().UTC().Format("2006-01-02 15:04:05 MST")
-
-	fmt.Println(test)
+	fmt.Println(os.Getenv("APP_ENV") == "production")
 }
