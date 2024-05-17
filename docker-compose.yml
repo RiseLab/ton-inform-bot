@@ -6,6 +6,7 @@ services:
     build:
       context: .
     container_name: 'ton_inform_bot'
+    restart: always
     env_file:
       - docker-compose.env
     depends_on:
@@ -13,6 +14,7 @@ services:
   stat:
     image: 'clickhouse/clickhouse-server:latest'
     container_name: 'ton_inform_bot_stat'
+    restart: always
     ulimits:
       nofile:
         soft: 262144
