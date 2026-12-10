@@ -2,9 +2,10 @@ package main
 
 import (
 	"fmt"
-	"github.com/jarcoal/httpmock"
 	"os"
 	"testing"
+
+	"github.com/jarcoal/httpmock"
 )
 
 func TestGetPools(t *testing.T) {

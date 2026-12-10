@@ -16,6 +16,6 @@ deploy-job:
     - touch docker-compose.env
     - echo "APP_ENV=production" >> docker-compose.env
     - echo "TELEGRAM_TOKEN=$TELEGRAM_TOKEN" >> docker-compose.env
-    - echo "CG_API_KEYS=$CG_API_KEYS" >> docker-compose.env
-    - echo "CLICKHOUSE_URL=http://stat" >> docker-compose.env
+    - echo "CG_PRO_API_KEYS=$CG_PRO_API_KEYS" >> docker-compose.env
+    - echo "CG_DEMO_API_KEYS=$CG_DEMO_API_KEYS" >> docker-compose.env
     - docker-compose up -d --build

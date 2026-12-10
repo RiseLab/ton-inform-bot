@@ -1,5 +1,3 @@
-version: '3.9'
-
 services:
   app:
     image: 'ton-inform-bot:latest'
@@ -9,16 +7,3 @@ services:
     restart: always
     env_file:
       - docker-compose.env
-    depends_on:
-      - stat
-  stat:
-    image: 'clickhouse/clickhouse-server:latest'
-    container_name: 'ton_inform_bot_stat'
-    restart: always
-    ulimits:
-      nofile:
-        soft: 262144
-        hard: 262144
-    ports:
-      - '18123:8123'
-      - '19000:9000'

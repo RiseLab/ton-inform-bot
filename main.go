@@ -5,18 +5,19 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"github.com/joho/godotenv"
-	"github.com/wcharczuk/go-chart/v2"
-	"go.massbots.xyz/pkg/monitor"
-	tele "gopkg.in/telebot.v3"
 	"io"
 	"log"
 	"net/http"
 	"os"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/joho/godotenv"
+	"github.com/wcharczuk/go-chart/v2"
+	tele "gopkg.in/telebot.v3"
 )
 
 const tonTokenId = "ton_EQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAM9c"
@@ -107,9 +108,9 @@ type ohlcvResponse struct {
 }
 
 func (r ohlcvResponse) converted() (res [2][]float64) {
-	for i := len(r.Data.Attributes.OhlcvList) - 1; i >= 0; i-- {
-		res[0] = append(res[0], r.Data.Attributes.OhlcvList[i][0]) // timestamp
-		res[1] = append(res[1], r.Data.Attributes.OhlcvList[i][4]) // close
+	for _, v := range slices.Backward(r.Data.Attributes.OhlcvList) {
+		res[0] = append(res[0], v[0]) // timestamp
+		res[1] = append(res[1], v[4]) // close
 	}
 
 	return
@@ -119,8 +120,9 @@ var dexApiHeaders map[string]string
 var dexApiUrl string
 
 const cgProApiUrl = "https://pro-api.coingecko.com/api/v3"
+const cgDemoApiUrl = "https://api.coingecko.com/api/v3"
 const gtDexApiUrl = "https://api.geckoterminal.com/api/v2"
-const keySuffix = "/key"
+const pingSuffix = "/ping"
 const onchainSuffix = "/onchain"
 const searchPoolsSuffix = "/search/pools?network=ton&query=%s&include=base_token,quote_token,dex&page=1"
 const getPoolSuffix = "/networks/ton/pools/%s?include=base_token"
@@ -142,16 +144,18 @@ liquidity: 💰 $%s
 volume 24h: $%s
 token price: 📈 $%.8f`,
 	"pool_full_info": `
-<b><a href="https://www.geckoterminal.com/ton/pools/%s">%s</a></b> | %s | %s
+<b>%s</b> | %s | %s
 
 – Liquidity: 💰 $%s
 – Volume 24h: $%s
 
-– Token: <a href="https://tonviewer.com/%s?section=jetton">%s</a> (%s)
+– Token: %s (%s)
 – Market cap (FDV): $%s
 – Price: 📈 $%.8f
 – Change 24h: %s%% %s`,
 	"checked_at":      "\n\n<i>checked at %s</i>",
+	"pool_link":       "<a href=\"https://www.geckoterminal.com/ton/pools/%s\">%s</a>",
+	"token_link":      "<a href=\"https://tonviewer.com/%s?section=jetton\">%s</a>",
 	"price_grow_icon": "⬆️",
 	"price_fall_icon": "⬇️",
 }
@@ -164,49 +168,59 @@ func init() {
 		}
 	}
 
-	if _, ok := os.LookupEnv("CLICKHOUSE_URL"); !ok {
-		log.Fatal("Clickhouse url not provided")
-	}
-
 	if _, ok := os.LookupEnv("TELEGRAM_TOKEN"); !ok {
 		log.Fatal("Telegram token not provided")
 	}
 
-	dexApiUrl = gtDexApiUrl
-	if apiKeysString, ok := os.LookupEnv("CG_API_KEYS"); ok {
-		apiKeys := strings.Split(apiKeysString, ",")
-		for _, apiKey := range apiKeys {
+	if apiKeysString, ok := os.LookupEnv("CG_PRO_API_KEYS"); ok {
+		apiKeys := strings.SplitSeq(apiKeysString, ",")
+		for apiKey := range apiKeys {
 			headers := map[string]string{"x-cg-pro-api-key": apiKey}
-			if _, err := doRequest(http.MethodGet, cgProApiUrl+keySuffix, headers); err == nil {
+			if _, err := doRequest(http.MethodGet, cgProApiUrl+pingSuffix, headers); err == nil {
 				dexApiHeaders = headers
 				dexApiUrl = cgProApiUrl + onchainSuffix
+				log.Print("Using CoinGecko Pro API key")
 				break
 			}
 			time.Sleep(1000 * time.Millisecond)
 		}
 	}
+
+	if dexApiUrl == "" {
+		if apiKeysString, ok := os.LookupEnv("CG_DEMO_API_KEYS"); ok {
+			apiKeys := strings.SplitSeq(apiKeysString, ",")
+			for apiKey := range apiKeys {
+				headers := map[string]string{"x-cg-demo-api-key": apiKey}
+				if _, err := doRequest(http.MethodGet, cgDemoApiUrl+pingSuffix, headers); err == nil {
+					dexApiHeaders = headers
+					dexApiUrl = cgDemoApiUrl + onchainSuffix
+					log.Print("Using CoinGecko Demo API key")
+					break
+				}
+				time.Sleep(1000 * time.Millisecond)
+			}
+		}
+	}
+
+	if dexApiUrl == "" {
+		dexApiUrl = gtDexApiUrl
+		log.Print("Using GeckoTerminal API without key")
+	}
 }
 
 func main() {
-	mon, err := monitor.New(monitor.Config{
-		URL: os.Getenv("CLICKHOUSE_URL"),
-	})
-	if err != nil {
-		log.Fatal(err)
-	}
-
 	pref := tele.Settings{
-		Token:   os.Getenv("TELEGRAM_TOKEN"),
-		Poller:  &tele.LongPoller{Timeout: 10 * time.Second},
-		OnError: mon.OnError(),
+		Token:  os.Getenv("TELEGRAM_TOKEN"),
+		Poller: &tele.LongPoller{Timeout: 10 * time.Second},
+		OnError: func(err error, c tele.Context) {
+			log.Printf("Error: %v", err)
+		},
 	}
 
 	b, err := tele.NewBot(pref)
 	if err != nil {
 		log.Fatal(err)
 	}
-
-	b.Use(mon.Middleware())
 
 	b.Handle("/start", func(c tele.Context) error {
 		return c.Send(msg["start"])
@@ -263,36 +277,46 @@ func main() {
 			}
 		}(chartFileName)
 
-		poolCreated, _ := time.Parse(time.RFC3339, poolInfo.Data.Attributes.PoolCreatedAt)
-		tokenPrice, _ := strconv.ParseFloat(poolInfo.Data.Attributes.BaseTokenPriceUsd, 64)
-		tokenPriceChange := poolInfo.Data.Attributes.PriceChangePercentage.H24
-		tokenPriceChangeIcon := msg["price_grow_icon"]
-		if tokenPriceChange[:1] == "-" {
-			tokenPriceChangeIcon = msg["price_fall_icon"]
-		}
-		caption := fmt.Sprintf(
-			msg["pool_full_info"]+msg["checked_at"],
-			poolInfo.Data.Attributes.Address,
-			poolInfo.Data.Attributes.Name,
-			poolInfo.Data.Relationships.Dex.Data.Id,
-			poolCreated.Format("2006-01-02 MST"),
-			floatStringSeparate(poolInfo.Data.Attributes.ReserveInUsd, " ", true),
-			floatStringSeparate(poolInfo.Data.Attributes.VolumeUsd.H24, " ", true),
-			poolInfo.baseTokenAttr().Address,
-			poolInfo.baseTokenAttr().Symbol,
-			poolInfo.baseTokenAttr().Name,
-			floatStringSeparate(poolInfo.Data.Attributes.FdvUsd, " ", true),
-			tokenPrice,
-			tokenPriceChange,
-			tokenPriceChangeIcon,
-			time.Now().UTC().Format("2006-01-02 15:04:05 MST"),
-		)
-		p := &tele.Photo{File: tele.FromDisk(chartFileName), Caption: caption}
+		p := &tele.Photo{File: tele.FromDisk(chartFileName), Caption: getPoolCaption(poolInfo, true)}
 
 		return c.SendAlbum(tele.Album{p}, &tele.SendOptions{ParseMode: tele.ModeHTML})
 	})
 
 	b.Start()
+}
+
+func getPoolCaption(poolInfo GetPoolResponse, showLinks bool) string {
+	poolName := poolInfo.Data.Attributes.Name
+	tokenSymbol := poolInfo.baseTokenAttr().Symbol
+	if showLinks == true {
+		poolName = fmt.Sprintf(msg["pool_link"], poolInfo.Data.Attributes.Address, poolName)
+		tokenSymbol = fmt.Sprintf(msg["token_link"], poolInfo.baseTokenAttr().Address, tokenSymbol)
+	}
+
+	poolCreated, _ := time.Parse(time.RFC3339, poolInfo.Data.Attributes.PoolCreatedAt)
+	tokenPrice, _ := strconv.ParseFloat(poolInfo.Data.Attributes.BaseTokenPriceUsd, 64)
+	tokenPriceChange := poolInfo.Data.Attributes.PriceChangePercentage.H24
+
+	tokenPriceChangeIcon := msg["price_grow_icon"]
+	if tokenPriceChange[:1] == "-" {
+		tokenPriceChangeIcon = msg["price_fall_icon"]
+	}
+
+	return fmt.Sprintf(
+		msg["pool_full_info"]+msg["checked_at"],
+		poolName,
+		poolInfo.Data.Relationships.Dex.Data.Id,
+		poolCreated.Format("2006-01-02 MST"),
+		floatStringSeparate(poolInfo.Data.Attributes.ReserveInUsd, " ", true),
+		floatStringSeparate(poolInfo.Data.Attributes.VolumeUsd.H24, " ", true),
+		tokenSymbol,
+		poolInfo.baseTokenAttr().Name,
+		floatStringSeparate(poolInfo.Data.Attributes.FdvUsd, " ", true),
+		tokenPrice,
+		tokenPriceChange,
+		tokenPriceChangeIcon,
+		time.Now().UTC().Format("2006-01-02 15:04:05 MST"),
+	)
 }
 
 func getPoolsMessage(pools []Pool) (string, *tele.SendOptions, *tele.ReplyMarkup) {
@@ -390,7 +414,7 @@ func renderTradesChart(data [2][]float64, dir string, title string) (string, err
 	graph := chart.Chart{
 		Title: title,
 		XAxis: chart.XAxis{
-			ValueFormatter: func(v interface{}) string {
+			ValueFormatter: func(v any) string {
 				if vf, isFloat := v.(float64); isFloat {
 					d := time.Unix(int64(vf), 0)
 					return fmt.Sprintf("%d/%d %d:%02d", d.Day(), d.Month(), d.Hour(), d.Minute())
@@ -399,7 +423,7 @@ func renderTradesChart(data [2][]float64, dir string, title string) (string, err
 			},
 		},
 		YAxis: chart.YAxis{
-			ValueFormatter: func(v interface{}) string {
+			ValueFormatter: func(v any) string {
 				if vf, isFloat := v.(float64); isFloat {
 					return fmt.Sprintf("%.6f", vf)
 				}
@@ -464,7 +488,7 @@ func doRequest(method string, url string, headers map[string]string) ([]byte, er
 	return resBody, nil
 }
 
-func prettyPrint(i interface{}) string {
+func prettyPrint(i any) string {
 	s, _ := json.MarshalIndent(i, "", "  ")
 	return string(s)
 }
